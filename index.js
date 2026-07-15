@@ -70,9 +70,29 @@ app.get("/", async (req, res) => {
           continue;
         }
 
-        // Step 4b: Linkmake page se download links
+        // Step 4b: Linkmake page se filesdl.in/cloud/ links nikalo
         const linkMakePage = await fetchHtml(linkMakeUrl);
-        const downloadLinks = parseDownloadLinks(linkMakePage);
+        const filesdlLinks = parseFilesdlLinks(linkMakePage);
+
+        // Step 4c: Har filesdl.in/cloud/ page pe jaao → bbbdownload link nikalo
+        const downloadLinks = [];
+        for (const fl of filesdlLinks) {
+          try {
+            const filesdlPage = await fetchHtml(fl.filesdl_url);
+            const directUrl = parseBbbDownloadLink(filesdlPage);
+            if (directUrl) {
+              downloadLinks.push({
+                quality  : fl.quality,
+                size     : fl.size,
+                size_mb  : fl.size_mb,
+                url      : directUrl
+              });
+            }
+            await sleep(200);
+          } catch (e) {
+            // ek link fail ho toh skip, baaki continue
+          }
+        }
 
         if (downloadLinks.length === 0) {
           skipped.push({ post_id: post.post_id, title: post.title, reason: "no_valid_links_under_2gb" });
@@ -193,33 +213,38 @@ function parseLinkMakeUrl(html) {
   return match ? match[1].trim() : null;
 }
 
-function parseDownloadLinks(html) {
+// Linkmake page se filesdl.in/cloud/ OR filesdl.in/drive/ links nikalo (2GB limit)
+function parseFilesdlLinks(html) {
   const links = [];
 
-  // Saare download buttons
-  const linkRegex = /<div class="dlink dl"><a href="([^"]+)"[^>]*><div class="dll">\s*([^<]+)<\/div><\/a><\/div>/g;
+  // Pattern: <div class="dlink dl"><a href="https://new1.filesdl.in/cloud/XXX" ...><div class="dll"> Download 510Mb {480p-HEVC}</div>
+  const linkRegex = /<div class="dlink dl"><a href="([^"]*filesdl\.in\/(?:cloud|drive)\/[^"]+)"[^>]*><div class="dll">\s*([^<]+)<\/div><\/a><\/div>/g;
 
   let match;
   while ((match = linkRegex.exec(html)) !== null) {
     const href  = match[1].trim();
     const label = match[2].trim();
 
-    // Sirf Fast Direct Download (bbbdownload.filesdl.in)
-    if (!href.includes("bbbdownload.filesdl.in")) continue;
-
     // Size check - 2GB limit
     const sizeMb = extractSizeMb(label);
     if (sizeMb !== null && sizeMb > SIZE_LIMIT_MB) continue;
 
     links.push({
-      quality   : extractQuality(label),
-      size      : extractSizeLabel(label),
-      size_mb   : sizeMb,
-      url       : href
+      filesdl_url : href,
+      quality     : extractQuality(label),
+      size        : extractSizeLabel(label),
+      size_mb     : sizeMb
     });
   }
 
   return links;
+}
+
+// filesdl.in/cloud/ page se bbbdownload.filesdl.in direct link nikalo
+function parseBbbDownloadLink(html) {
+  // <a href='https://bbbdownload.filesdl.in/fdownload.php?id=...&token=...' class='button'>
+  const match = html.match(/href='(https:\/\/bbbdownload\.filesdl\.in\/fdownload\.php[^']+)'\s*class='button'/);
+  return match ? match[1].trim() : null;
 }
 
 // ============================================================

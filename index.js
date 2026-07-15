@@ -297,10 +297,10 @@ function parseFilesdlLinks(html) {
   return links;
 }
 
-// filesdl.in/cloud/ page se bbbdownload.filesdl.in direct link nikalo
+// filesdl.in/cloud/ page se "Cloud Direct" link nikalo
+// Pattern: class='button2 download-link' data-id='0'
 function parseBbbDownloadLink(html) {
-  // <a href='https://bbbdownload.filesdl.in/fdownload.php?id=...&token=...' class='button'>
-  const match = html.match(/href='(https:\/\/bbbdownload\.filesdl\.in\/fdownload\.php[^']+)'\s*class='button'/);
+  const match = html.match(/href='([^']+)'\s*class='button2 download-link'\s*data-id='0'/);
   return match ? match[1].trim() : null;
 }
 

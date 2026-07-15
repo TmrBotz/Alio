@@ -51,94 +51,151 @@ app.get("/", async (req, res) => {
     const existingIds = new Set(existingDocs.map(d => d.post_id));
     log.push(`MongoDB mein pehle se ${existingIds.size} posts hain`);
 
-    // ── Step 4: Sirf naye posts filter ──────────────────────
+    // ── Step 4: Sirf EK naya post (highest ID wala) ─────────
     const newPosts = posts.filter(p => !existingIds.has(p.post_id));
-    log.push(`Naye posts: ${newPosts.length}`);
+    log.push(`Total naye posts available: ${newPosts.length}`);
 
-    const saved   = [];
-    const skipped = [];
-    const failed  = [];
+    if (newPosts.length === 0) {
+      const timeTaken = ((Date.now() - startTime) / 1000).toFixed(2);
+      return res.json({
+        success       : true,
+        domain        : baseUrl,
+        time_taken    : `${timeTaken}s`,
+        remaining_new : 0,
+        message       : "Koi naya post nahi mila - sab already DB mein hain",
+        post          : null,
+        log
+      });
+    }
 
-    for (const post of newPosts) {
-      try {
-        // Step 4a: Post page se linkmake URL
-        const postHtml = await fetchHtml(post.post_url);
-        const linkMakeUrl = parseLinkMakeUrl(postHtml);
+    // Sirf pehla (latest) naya post process karo
+    const post = newPosts[0];
+    log.push(`Processing: [${post.post_id}] ${post.title}`);
 
-        if (!linkMakeUrl) {
-          skipped.push({ post_id: post.post_id, title: post.title, reason: "no_linkmake_url" });
-          continue;
-        }
+    let result = null;
 
-        // Step 4b: Linkmake page se filesdl.in/cloud/ links nikalo
-        const linkMakePage = await fetchHtml(linkMakeUrl);
-        const filesdlLinks = parseFilesdlLinks(linkMakePage);
+    try {
+      // Step 4a: Post page se linkmake URL
+      const postHtml = await fetchHtml(post.post_url);
+      const linkMakeUrl = parseLinkMakeUrl(postHtml);
 
-        // Step 4c: Har filesdl.in/cloud/ page pe jaao → bbbdownload link nikalo
-        const downloadLinks = [];
-        for (const fl of filesdlLinks) {
-          try {
-            const filesdlPage = await fetchHtml(fl.filesdl_url);
-            const directUrl = parseBbbDownloadLink(filesdlPage);
-            if (directUrl) {
-              downloadLinks.push({
-                quality  : fl.quality,
-                size     : fl.size,
-                size_mb  : fl.size_mb,
-                url      : directUrl
-              });
-            }
-            await sleep(200);
-          } catch (e) {
-            // ek link fail ho toh skip, baaki continue
-          }
-        }
+      if (!linkMakeUrl) {
+        // No linkmake - MongoDB mein mark karo taaki dobara na aaye
+        await col.insertOne({
+          post_id    : post.post_id,
+          title      : post.title,
+          category   : post.category,
+          post_url   : post.post_url,
+          status     : "skipped",
+          reason     : "no_linkmake_url",
+          scraped_at : new Date().toISOString()
+        });
 
-        if (downloadLinks.length === 0) {
-          skipped.push({ post_id: post.post_id, title: post.title, reason: "no_valid_links_under_2gb" });
-          continue;
-        }
-
-        // Step 4c: MongoDB mein save
-        const doc = {
-          post_id       : post.post_id,
-          title         : post.title,
-          category      : post.category,
-          post_url      : post.post_url,
-          linkmake_url  : linkMakeUrl,
-          download_links: downloadLinks,
-          scraped_at    : new Date().toISOString()
-        };
-
-        await col.insertOne(doc);
-        const { _id, ...cleanDoc } = doc;
-        saved.push(cleanDoc);
-
-        // 300ms delay - server pe load na pade
-        await sleep(300);
-
-      } catch (err) {
-        failed.push({ post_id: post.post_id, title: post.title, error: err.message });
+        const timeTaken = ((Date.now() - startTime) / 1000).toFixed(2);
+        return res.json({
+          success       : true,
+          domain        : baseUrl,
+          time_taken    : `${timeTaken}s`,
+          remaining_new : newPosts.length - 1,
+          message       : "Post skipped - no linkmake URL",
+          post          : { post_id: post.post_id, title: post.title, status: "skipped", reason: "no_linkmake_url" },
+          log
+        });
       }
+
+      log.push(`Linkmake URL: ${linkMakeUrl}`);
+
+      // Step 4b: Linkmake page se filesdl.in/cloud/ links
+      const linkMakePage = await fetchHtml(linkMakeUrl);
+      const filesdlLinks = parseFilesdlLinks(linkMakePage);
+      log.push(`filesdl links found: ${filesdlLinks.length}`);
+
+      // Step 4c: Har filesdl page pe jaao → bbbdownload link nikalo
+      const downloadLinks = [];
+      for (const fl of filesdlLinks) {
+        try {
+          const filesdlPage = await fetchHtml(fl.filesdl_url);
+          const directUrl = parseBbbDownloadLink(filesdlPage);
+          if (directUrl) {
+            downloadLinks.push({
+              quality : fl.quality,
+              size    : fl.size,
+              size_mb : fl.size_mb,
+              url     : directUrl
+            });
+          }
+          await sleep(200);
+        } catch (e) {
+          log.push(`  Link fetch failed: ${fl.filesdl_url}`);
+        }
+      }
+
+      log.push(`Valid download links (under 2GB): ${downloadLinks.length}`);
+
+      if (downloadLinks.length === 0) {
+        // No valid links - MongoDB mein mark karo taaki dobara na aaye
+        await col.insertOne({
+          post_id    : post.post_id,
+          title      : post.title,
+          category   : post.category,
+          post_url   : post.post_url,
+          status     : "skipped",
+          reason     : "no_valid_links_under_2gb",
+          scraped_at : new Date().toISOString()
+        });
+
+        const timeTaken = ((Date.now() - startTime) / 1000).toFixed(2);
+        return res.json({
+          success       : true,
+          domain        : baseUrl,
+          time_taken    : `${timeTaken}s`,
+          remaining_new : newPosts.length - 1,
+          message       : "Post skipped - no valid links under 2GB",
+          post          : { post_id: post.post_id, title: post.title, status: "skipped", reason: "no_valid_links_under_2gb" },
+          log
+        });
+      }
+
+      // Step 4d: MongoDB mein save
+      const doc = {
+        post_id        : post.post_id,
+        title          : post.title,
+        category       : post.category,
+        post_url       : post.post_url,
+        linkmake_url   : linkMakeUrl,
+        download_links : downloadLinks,
+        status         : "saved",
+        scraped_at     : new Date().toISOString()
+      };
+
+      await col.insertOne(doc);
+      const { _id, ...cleanDoc } = doc;
+      result = cleanDoc;
+      log.push(`✅ Saved to MongoDB`);
+
+    } catch (err) {
+      log.push(`❌ Error: ${err.message}`);
+      const timeTaken = ((Date.now() - startTime) / 1000).toFixed(2);
+      return res.json({
+        success       : false,
+        domain        : baseUrl,
+        time_taken    : `${timeTaken}s`,
+        remaining_new : newPosts.length,
+        error         : err.message,
+        post          : { post_id: post.post_id, title: post.title },
+        log
+      });
     }
 
     const timeTaken = ((Date.now() - startTime) / 1000).toFixed(2);
 
     return res.json({
-      success      : true,
-      domain       : baseUrl,
-      time_taken   : `${timeTaken}s`,
-      stats: {
-        total_on_page : posts.length,
-        already_in_db : existingIds.size,
-        new_found     : newPosts.length,
-        saved         : saved.length,
-        skipped       : skipped.length,
-        failed        : failed.length
-      },
-      new_posts : saved,
-      skipped   : skipped,
-      failed    : failed,
+      success       : true,
+      domain        : baseUrl,
+      time_taken    : `${timeTaken}s`,
+      remaining_new : newPosts.length - 1,
+      message       : "Post saved successfully",
+      post          : result,
       log
     });
 
